@@ -550,6 +550,7 @@ class FeedRequesterV1_0(FreeFlowExt):
         encoding = mimetype.get("charset", "utf-8")
 
         VALUE_MALFORMED_RE = [
+            (re.compile(br"^\n+"), b""),
             (re.compile(br"<\?(=|php)?[\w\d\s_();]*\?>"), b""),
         ]
 
