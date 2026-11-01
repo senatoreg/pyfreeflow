@@ -13,6 +13,7 @@ FILE = 1
 
 class MpdConnection():
     OK = re.compile(r'^OK MPD [0-9\.]+$'.encode("utf-8")).search
+    OK_2 = re.compile(r'OK$'.encode("utf-8")).search
     LOGGER = logging.getLogger(".".join([__name__, "MpdConnection"]))
 
     @classmethod
@@ -45,7 +46,15 @@ class MpdConnection():
                 host=conninfo.get("host"),
                 port=conninfo.get("port"))
         res = await rd.read(10000)
-        if cls.OK(res) is not None:
+        if cls.OK(res) is None:
+            wr.close()
+            await wr.wait_closed()
+            raise Exception("cannot connect to mpd")
+
+        wr.write(("partition " + conninfo.get("partition") + "\n").encode("utf-8"))
+        await wr.drain()
+        res = await rd.read(10000)
+        if cls.OK_2(res) is not None:
             return {"reader": rd, "writer": wr, "type": SOCKET}
         wr.close()
         await wr.wait_closed()
@@ -158,8 +167,9 @@ class MpdExecutorV1_0(FreeFlowExt):
     FIELD_SEP = re.compile(r'^([\w\d]+): *(.*)').match
     UNQUOTE = re.compile(r'"')
 
-    def __init__(self, name, path=None, host="localhost", port=6600, param={},
-                 max_buffer=10*1024*1024, max_connections=4, max_tasks=4):
+    def __init__(self, name, path=None, host="localhost", port=6600,
+                 partition="default", param={}, max_buffer=10*1024*1024,
+                 max_connections=4, max_tasks=4):
         super().__init__(name, max_tasks=max_tasks)
 
         assert (path is not None or (host is not None and port is not None))
@@ -167,6 +177,7 @@ class MpdExecutorV1_0(FreeFlowExt):
             "path": EnvVarParser.parse(path),
             "host": EnvVarParser.parse(host),
             "port": EnvVarParser.parse(port),
+            "partition": EnvVarParser.parse(partition),
         }
 
         self._max_buffer = max_buffer
