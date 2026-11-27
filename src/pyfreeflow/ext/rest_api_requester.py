@@ -1,10 +1,9 @@
 from .types import FreeFlowExt
 import re
-import aiohttp
+from curl_cffi.requests import AsyncSession, RequestsError
 import yarl
 import multidict
 import json
-import ssl
 import asyncio
 import logging
 import random
@@ -33,10 +32,10 @@ class RestApiRequesterV1_0(FreeFlowExt):
     CONTENT_TYPE_PATTERN = re.compile(r';\s*')
     CONTENT_TYPE_PATTERN2 = re.compile(r'\s*=\s*')
 
-    def __init__(self, name, url, method="GET", headers={}, timeout=300,
-                 max_retries=5, max_retry_sleep=10, max_response_size=10485760,
-                 sslenabled=True, insecure=False, cafile=None, capath=None,
-                 cadata=None, max_tasks=4):
+    def __init__(self, name, url, method="GET", user_agent="chrome",
+                 headers={}, timeout=300, max_retries=5, max_retry_sleep=10,
+                 max_response_size=10485760, sslenabled=True, insecure=False,
+                 cafile=None, capath=None, cadata=None, max_tasks=4):
         super().__init__(name, max_tasks=max_tasks)
 
         self._url = EnvVarParser.parse(url)
@@ -45,26 +44,17 @@ class RestApiRequesterV1_0(FreeFlowExt):
         self._max_retry_sleep = max_retry_sleep
         self._headers = {k: EnvVarParser.parse(v) for k, v in headers.items()}
         self._method = method.upper()
+        self._user_agent = user_agent
         self._max_resp_size = max_response_size
 
         self._logger = logging.getLogger(".".join([__name__, self.__typename__,
                                                    self._name]))
 
-        if sslenabled:
-            self._ssl_context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
-            if insecure:
-                self._ssl_context.check_hostname = False
-                self._ssl_context.verify_mode = ssl.CERT_NONE
-            else:
-                self._ssl_context.check_hostname = True
-                self._ssl_context.verify_mode = ssl.CERT_REQUIRED
-            if cafile or capath or cadata:
-                self._ssl_context.load_verify_locations(
-                    cafile=EnvVarParser.parse(cafile),
-                    capath=EnvVarParser.parse(capath),
-                    cadata=EnvVarParser.parse(cadata))
-        else:
-            self._ssl_context = None
+        self._ssl_verify = True
+        if insecure:
+            self._ssl_verify = False
+        elif cafile:
+            self._ssl_verify = cafile
 
         self._session = None
 
@@ -90,30 +80,20 @@ class RestApiRequesterV1_0(FreeFlowExt):
     async def _on_request_end(self, session, trace_config_ctx, params):
         elapsed = asyncio.get_event_loop().time() - trace_config_ctx.start
         self._logger.debug("Request to {} took {} s".format(trace_config_ctx.url,
-                                                          elapsed))
-
-    async def _ensure_session(self) -> aiohttp.ClientSession:
-        if self._session is None or self._session.closed:
-            t = aiohttp.ClientTimeout(total=self._timeout)
-            trace_config = aiohttp.TraceConfig()
-            trace_config._on_request_start(self._on_request_start)
-            trace_config._on_request_end(self._on_request_end)
-            self._session = aiohttp.ClientSession(
-                trace_configs=[trace_config], timeout=t)
+                                                            elapsed))
 
     async def _close(self):
-        if self._session and not self._session.closed:
+        if self._session and not self._session._closed:
             await self._session.close()
 
     async def __aenter__(self):
-        await self._ensure_session()
         return self
 
     async def __aexit__(self, exc_type, exc, tb):
         await self._close()
 
     def __del__(self):
-        if self._session and not self._session.closed:
+        if self._session and not self._session._closed:
             self._logger.warning("object deleted before calling its fini()")
 
     async def fini(self):
@@ -140,32 +120,43 @@ class RestApiRequesterV1_0(FreeFlowExt):
     async def _try_request(self, method, url, headers, params, data):
         sleep = 0
         max_sleep = int(self._max_retry_sleep / self._max_retries)
+
         for i in range(1, self._max_retries + 1):
             try:
                 self._logger.debug("Trying to {} headers: {} params: {} data: {}".format(
                     url, json.dumps(headers), json.dumps(params), json.dumps(data)))
-                resp = await self._session.request(
-                        method, url, headers=headers, params=params, data=data,
-                        ssl=self._ssl_context, allow_redirects=True)
-                return resp
-            except aiohttp.ClientError as ex:
+
+                async with AsyncSession(
+                        impersonate=self._user_agent,
+                        timeout=self._timeout) as session:
+                    resp = await session.request(
+                        method,
+                        url,
+                        headers=headers,
+                        params=params,
+                        data=data,
+                        verify=self._ssl_verify,
+                        allow_redirects=True
+                    )
+                    return resp
+
+            except RequestsError as ex:
                 sleep = random.randint(sleep + 1, i * max_sleep)
                 self._logger.warning(
                     f"error connecting '{url}' " +
                     f"try {i}/{self._max_retries} retry in {sleep}s: {ex}")
                 await asyncio.sleep(sleep)
-        raise aiohttp.ClientError(f"cannot connect to {url}")
+
+        raise RequestsError(f"cannot connect to {url}")
 
     async def _do_request(self, method, url, headers=None, params=None,
                           data=None):
         try:
-            await self._ensure_session()
             resp = await self._try_request(method, url, headers, params, data)
             redirect = [urllib.parse.unquote(str(x.url)) for x in resp.history]
 
-            if resp.status >= 400:
-                self._logger.error(f"'{url}' response code {resp.status}")
-                resp.release()
+            if resp.status_code >= 400:
+                self._logger.error(f"'{url}' response code {resp.status_code}")
                 return (
                     {"req": {}, "redirect": redirect, "headers": {},
                      "body": {}}, 102)
@@ -174,27 +165,30 @@ class RestApiRequesterV1_0(FreeFlowExt):
             if content_length > self._max_resp_size:
                 self._logger.error("response size %d exceeded max size %s",
                                    content_length, self._max_resp_size)
-                resp.release()
                 return (
                     {"req": {}, "redirect": redirect, "headers": {},
                      "body": {}}, 105)
 
-            raw = await resp.read()
+            raw = resp.content
             if len(raw) > self._max_resp_size:
                 self._logger.error("real response size %d exceeded max size %s",
                                    len(raw), self._max_resp_size)
-                resp.release()
                 return (
                     {"req": {}, "redirect": redirect, "headers": {},
                      "body": {}}, 105)
 
-            req_info = {k: self._multidict_to_dict(v)
-                        for k, v in dict(resp._request_info._asdict()).items()}
+            req_info = {
+                "url": url,
+                "method": method,
+                "headers": headers,
+                "real_url": resp.url,
+            }
+
             try:
                 mimetype = self._split_mimetype(
                     resp.headers.get("Content-Type"))
                 if content_length == 0:
-                    self._logger.debug(f"'{url}' size: {content_length} response code: {resp.status}")
+                    self._logger.debug(f"'{url}' size: {content_length} response code: {resp.status_code}")
                     body = {}
                 elif MimeTypeParser.is_json(mimetype.get(
                         "type", "application/json")):
@@ -205,10 +199,8 @@ class RestApiRequesterV1_0(FreeFlowExt):
                         raw, max_size=self._max_resp_size)
                 else:
                     body = {}
-                resp.release()
             except Exception as ex:
                 self._logger.error("Exception in parsing content: %s", ex)
-                resp.release()
                 return (
                     {"req": req_info, "redirect": redirect,
                      "headers": {k.lower(): v for k, v in resp.headers.items()},
@@ -219,18 +211,18 @@ class RestApiRequesterV1_0(FreeFlowExt):
                  "headers": {k.lower(): v for k, v in resp.headers.items()},
                  "body": body}, 0)
 
-        except aiohttp.ClientError as ex:
-            self._logger.error("aiohttp request %s error: %s", url, ex)
+        except RequestsError as ex:
+            self._logger.error("curl-cffi request %s error: %s", url, ex)
             return (
                 {"req": {}, "redirect": [], "headers": {},
                  "body": {}}, 101)
         except asyncio.exceptions.TimeoutError as ex:
-            self._logger.error("aiohttp timeout on %s error %s", url, ex)
+            self._logger.error("curl-cffi timeout on %s error %s", url, ex)
             return (
                 {"req": {}, "redirect": [], "headers": {},
                  "body": {}}, 104)
         except Exception as ex:
-            self._logger.error("aiohttp request %s error: %s", url, ex)
+            self._logger.error("curl-cffi request %s error: %s", url, ex)
             return (
                 {"req": {}, "redirect": [],
                  "headers": {k.lower(): v for k, v in resp.headers.items()},

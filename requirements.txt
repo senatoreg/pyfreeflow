@@ -1,5 +1,6 @@
 aiofiles>=24.1.0
-aiohttp>=3.11.16
+# aiohttp>=3.11.16
+curl_cffi>=0.17.0
 networkx>=3.2.1
 pydot>=2.0.0
 PyYAML>=5.4.1
