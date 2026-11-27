@@ -142,6 +142,8 @@ class RestApiRequesterV1_0(FreeFlowExt):
         max_sleep = int(self._max_retry_sleep / self._max_retries)
         for i in range(1, self._max_retries + 1):
             try:
+                self._logger.debug("Trying to {} headers: {} params: {} data: {}".format(
+                    url, json.dumps(headers), json.dumps(params), json.dumps(data)))
                 resp = await self._session.request(
                         method, url, headers=headers, params=params, data=data,
                         ssl=self._ssl_context, allow_redirects=True)
@@ -191,7 +193,10 @@ class RestApiRequesterV1_0(FreeFlowExt):
             try:
                 mimetype = self._split_mimetype(
                     resp.headers.get("Content-Type"))
-                if MimeTypeParser.is_json(mimetype.get(
+                if content_length == 0:
+                    self._logger.debug(f"'{url}' size: {content_length} response code: {resp.status}")
+                    body = {}
+                elif MimeTypeParser.is_json(mimetype.get(
                         "type", "application/json")):
                     body = json.loads(raw.decode(
                         mimetype.get("charset", "utf-8")))
@@ -206,11 +211,13 @@ class RestApiRequesterV1_0(FreeFlowExt):
                 resp.release()
                 return (
                     {"req": req_info, "redirect": redirect,
-                     "headers": dict(resp.headers), "body": {}}, 106)
+                     "headers": {k.lower(): v for k, v in resp.headers.items()},
+                     "body": {}}, 106)
 
             return (
                 {"req": req_info, "redirect": redirect,
-                 "headers": dict(resp.headers), "body": body}, 0)
+                 "headers": {k.lower(): v for k, v in resp.headers.items()},
+                 "body": body}, 0)
 
         except aiohttp.ClientError as ex:
             self._logger.error("aiohttp request %s error: %s", url, ex)
@@ -226,10 +233,11 @@ class RestApiRequesterV1_0(FreeFlowExt):
             self._logger.error("aiohttp request %s error: %s", url, ex)
             return (
                 {"req": {}, "redirect": [],
-                 "headers": dict(resp.headers), "body": {}}, 106)
+                 "headers": {k.lower(): v for k, v in resp.headers.items()},
+                 "body": {}}, 106)
 
     async def _do_get(self, state, data):
-        headers = self._headers | data.get("headers", {})
+        headers = self._headers | {k.replace("_", "-"): v for k, v in data.get("headers", {}).items()}
 
         url = self._url.format(**data.get("urlcomp", {}))
         query_params = data.get("body", {})
@@ -238,7 +246,7 @@ class RestApiRequesterV1_0(FreeFlowExt):
             "GET", url, headers=headers, params=query_params)
 
     async def _do_post(self, state, data):
-        headers = self._headers | data.get("headers", {})
+        headers = self._headers | {k.replace("_", "-"): v for k, v in data.get("headers", {}).items()}
 
         url = self._url.format(**data.get("urlcomp", {}))
         body_bytes = json.dumps(data.get("body", {})).encode("utf-8")

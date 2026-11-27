@@ -388,7 +388,7 @@ class FeedRequesterV1_0(FreeFlowExt):
     async def _on_request_end(self, session, trace_config_ctx, params):
         elapsed = asyncio.get_event_loop().time() - trace_config_ctx.start
         self._logger.debug("Request to {} took {} s".format(trace_config_ctx.url,
-                                                          elapsed))
+                                                            elapsed))
 
     async def _ensure_session(self) -> aiohttp.ClientSession:
         if self._session is None or self._session.closed:
@@ -531,6 +531,8 @@ class FeedRequesterV1_0(FreeFlowExt):
         max_sleep = int(self._max_retry_sleep / self._max_retries)
         for i in range(1, self._max_retries + 1):
             try:
+                self._logger.debug("Trying to {} headers: {} params: {} data: {}".format(
+                    url, json.dumps(headers), json.dumps(params), json.dumps(data)))
                 resp = await self._session.request(
                         method, url, headers=headers, params=params, data=data,
                         ssl=self._ssl_context, allow_redirects=True)
@@ -621,14 +623,19 @@ class FeedRequesterV1_0(FreeFlowExt):
                                 resp._request_info._asdict()).items()}
 
             try:
-                body = self._parse_resp(resp, raw, url, huge)
+                if content_length > 0:
+                    body = self._parse_resp(resp, raw, url, huge)
+                else:
+                    self._logger.debug(f"'{url}' size: {content_length} response code: {resp.status}")
+                    body = {}
                 resp.release()
             except Exception as ex:
                 self._logger.error("feed load %s error: %s", url, ex)
                 resp.release()
                 return (
                     {"req": req_info, "redirect": redirect,
-                     "headers": dict(resp.headers), "body": {}}, 106)
+                     "headers": {k.lower(): v for k, v in resp.headers.items()},
+                     "body": {}}, 106)
 
             try:
                 body = self._sanitize_feed(body)
@@ -644,12 +651,14 @@ class FeedRequesterV1_0(FreeFlowExt):
 
                 return (
                     {"req": req_info, "redirect": redirect,
-                     "headers": dict(resp.headers), "body": body}, 0)
+                     "headers": {k.lower(): v for k, v in resp.headers.items()},
+                     "body": body}, 0)
             except Exception as ex:
                 self._logger.error("feed parsing %s error: %s", url, ex)
                 return (
                     {"req": req_info, "redirect": redirect,
-                     "headers": dict(resp.headers), "body": {}}, 106)
+                     "headers": {k.lower(): v for k, v in resp.headers.items()},
+                     "body": {}}, 106)
 
         except aiohttp.ClientError as ex:
             self._logger.error("aiohttp request %s error: %s", url, ex)
@@ -665,10 +674,11 @@ class FeedRequesterV1_0(FreeFlowExt):
             self._logger.error("aiohttp request %s error: %s", url, ex)
             return (
                 {"req": {}, "redirect": [],
-                 "headers": dict(resp.headers), "body": {}}, 106)
+                 "headers": {k.lower(): v for k, v in resp.headers.items()},
+                 "body": {}}, 106)
 
     async def _do_get(self, state, data):
-        headers = self._headers | data.get("headers", {})
+        headers = self._headers | {k.replace("_", "-"): v for k, v in data.get("headers", {}).items()}
 
         url = self._url.format(**data.get("urlcomp", {}))
         query_params = data.get("body", {})
@@ -678,7 +688,7 @@ class FeedRequesterV1_0(FreeFlowExt):
             huge=data.get("huge", False))
 
     async def _do_post(self, state, data):
-        headers = self._headers | data.get("headers", {})
+        headers = self._headers | {k.replace("_", "-"): v for k, v in data.get("headers", {}).items()}
 
         url = self._url.format(**data.get("urlcomp", {}))
         body_bytes = json.dumps(data.get("body", {})).encode("utf-8")
