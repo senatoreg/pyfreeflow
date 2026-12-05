@@ -33,7 +33,7 @@ class HtmlRequesterV1_0(FreeFlowExt):
     CONTENT_TYPE_PATTERN = re.compile(r';\s*')
     CONTENT_TYPE_PATTERN2 = re.compile(r'\s*=\s*')
 
-    def __init__(self, name, url, method="GET", user_agent="chrome",
+    def __init__(self, name, url, method="GET", user_agent=["chrome"],
                  headers={}, timeout=300, max_retries=5, max_retry_sleep=10,
                  max_response_size=10485760, sslenabled=True, insecure=False,
                  cafile=None, capath=None, huge=False, cadata=None,
@@ -47,6 +47,7 @@ class HtmlRequesterV1_0(FreeFlowExt):
         self._headers = headers
         self._method = method.upper()
         self._user_agent = user_agent
+        self._user_agent_len = len(user_agent)
         self._max_resp_size = max_response_size
         self._huge = huge
 
@@ -84,13 +85,22 @@ class HtmlRequesterV1_0(FreeFlowExt):
     async def _on_request_end(self, session, trace_config_ctx, params):
         elapsed = asyncio.get_event_loop().time() - trace_config_ctx.start
         self._logger.debug("Request to {} took {} s".format(trace_config_ctx.url,
-                                                          elapsed))
+                                                            elapsed))
+
+    async def _ensure_session(self):
+        if self._session is None or self._session._closed:
+            self._logger.debug(
+                "Creating new async session with max {} clients".format(
+                    self._max_tasks))
+            self._session = AsyncSession(timeout=self._timeout,
+                                         max_clients=self._max_tasks)
 
     async def _close(self):
         if self._session and not self._session._closed:
             await self._session.close()
 
     async def __aenter__(self):
+        await self._ensure_session()
         return self
 
     async def __aexit__(self, exc_type, exc, tb):
@@ -127,22 +137,25 @@ class HtmlRequesterV1_0(FreeFlowExt):
 
         for i in range(1, self._max_retries + 1):
             try:
-                self._logger.debug("Trying to {} headers: {} params: {} data: {}".format(
-                    url, json.dumps(headers), json.dumps(params), json.dumps(data)))
+                user_agent = self._user_agent[random.randrange(0, self._user_agent_len)]
+                self._logger.debug("Trying connect as {} to {} headers: {} params: {} data: {}".format(
+                    user_agent, url, json.dumps(headers), json.dumps(params), json.dumps(data)))
 
-                async with AsyncSession(
-                        impersonate=self._user_agent,
-                        timeout=self._timeout) as session:
-                    resp = await session.request(
-                        method,
-                        url,
-                        headers=headers,
-                        params=params,
-                        data=data,
-                        verify=self._ssl_verify,
-                        allow_redirects=True
-                    )
-                    return resp
+                t0 = asyncio.get_event_loop().time()
+                resp = await self._session.request(
+                    method,
+                    url,
+                    impersonate=user_agent,
+                    headers=headers,
+                    params=params,
+                    data=data,
+                    verify=self._ssl_verify,
+                    allow_redirects=True
+                )
+                elapsed = asyncio.get_event_loop().time() - t0
+                self._logger.debug("Request to {} took {} s".format(url,
+                                                                    elapsed))
+                return resp
 
             except RequestsError as ex:
                 sleep = random.randint(sleep + 1, i * max_sleep)
@@ -156,11 +169,12 @@ class HtmlRequesterV1_0(FreeFlowExt):
     async def _do_request(self, method, url, headers=None, params=None,
                           data=None, huge=False):
         try:
+            await self._ensure_session()
             resp = await self._try_request(method, url, headers, params, data)
             redirect = [urllib.parse.unquote(str(x.url)) for x in resp.history]
 
             if resp.status_code >= 400:
-                self._logger.error(f"'{url}' response code {resp.status_code}")
+                self._logger.error(f"'{url}' response code: {resp.status_code}")
                 return (
                     {"req": {}, "redirect": redirect, "headers": {},
                      "body": {}}, 102)
