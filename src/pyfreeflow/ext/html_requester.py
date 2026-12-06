@@ -166,7 +166,7 @@ class HtmlRequesterV1_0(FreeFlowExt):
             redirect = [urllib.parse.unquote(str(x.url)) for x in resp.history]
 
             if resp.status >= 400:
-                self._logger.error(f"'{url}' response code {resp.status}")
+                self._logger.error(f"'{url}' response code: {resp.status}")
                 return (
                     {"req": {}, "redirect": redirect, "headers": {},
                      "body": {}}, 102)
