@@ -32,7 +32,8 @@ class RestApiRequesterV1_0(FreeFlowExt):
     CONTENT_TYPE_PATTERN = re.compile(r';\s*')
     CONTENT_TYPE_PATTERN2 = re.compile(r'\s*=\s*')
 
-    def __init__(self, name, url, method="GET", user_agent=["chrome"],
+    def __init__(self, name, url, method="GET",
+                 user_agent=["chrome", "firefox", "safari", "edge"],
                  headers={}, timeout=300, max_retries=5, max_retry_sleep=10,
                  max_response_size=10485760, sslenabled=True, insecure=False,
                  cafile=None, capath=None, cadata=None, max_tasks=4):
@@ -80,8 +81,8 @@ class RestApiRequesterV1_0(FreeFlowExt):
 
     async def _on_request_end(self, session, trace_config_ctx, params):
         elapsed = asyncio.get_event_loop().time() - trace_config_ctx.start
-        self._logger.debug("Request to {} took {} s".format(trace_config_ctx.url,
-                                                            elapsed))
+        self._logger.debug(
+            "Request to {} took {} s".format(trace_config_ctx.url, elapsed))
 
     async def _ensure_session(self):
         if self._session is None or self._session._closed:
@@ -132,10 +133,14 @@ class RestApiRequesterV1_0(FreeFlowExt):
         max_sleep = int(self._max_retry_sleep / self._max_retries)
 
         for i in range(1, self._max_retries + 1):
+            user_agent = self._user_agent[random.randrange(
+                0, self._user_agent_len)]
             try:
-                user_agent = self._user_agent[random.randrange(0, self._user_agent_len)]
-                self._logger.debug("Trying connect as {} to {} headers: {} params: {} data: {}".format(
-                    user_agent, url, json.dumps(headers), json.dumps(params), json.dumps(data)))
+                self._logger.debug(
+                    "Trying connect as '{}' to '{}' ".format(user_agent, url) +
+                    "headers: '{}' params: '{}' data: '{}'".format(
+                        json.dumps(headers), json.dumps(params),
+                        json.dumps(data)))
 
                 t0 = asyncio.get_event_loop().time()
                 resp = await self._session.request(
@@ -149,15 +154,16 @@ class RestApiRequesterV1_0(FreeFlowExt):
                     allow_redirects=True
                 )
                 elapsed = asyncio.get_event_loop().time() - t0
-                self._logger.debug("Request to {} took {} s".format(url,
-                                                                    elapsed))
-                return resp
+                self._logger.debug(
+                    "Request to {} took {} s".format(url, elapsed))
+                return user_agent, resp
 
             except RequestsError as ex:
                 sleep = random.randint(sleep + 1, i * max_sleep)
                 self._logger.warning(
                     f"error connecting '{url}' " +
-                    f"try {i}/{self._max_retries} retry in {sleep}s: {ex}")
+                    f"try {i}/{self._max_retries} as '{user_agent}' " +
+                    f"retry in {sleep}s: {ex}")
                 await asyncio.sleep(sleep)
 
         raise RequestsError(f"cannot connect to {url}")
@@ -166,11 +172,14 @@ class RestApiRequesterV1_0(FreeFlowExt):
                           data=None):
         try:
             await self._ensure_session()
-            resp = await self._try_request(method, url, headers, params, data)
+            user_agent, resp = await self._try_request(
+                method, url, headers, params, data)
             redirect = [urllib.parse.unquote(str(x.url)) for x in resp.history]
 
             if resp.status_code >= 400:
-                self._logger.error(f"'{url}' response code: {resp.status_code}")
+                self._logger.error(
+                    f"user agent '{user_agent}' connecting to '{url}' " +
+                    f"got response code: {resp.status_code}")
                 return (
                     {"req": {}, "redirect": redirect, "headers": {},
                      "body": {}}, 102)
@@ -202,7 +211,9 @@ class RestApiRequesterV1_0(FreeFlowExt):
                 mimetype = self._split_mimetype(
                     resp.headers.get("Content-Type"))
                 if content_length == 0:
-                    self._logger.debug(f"'{url}' size: {content_length} response code: {resp.status_code}")
+                    self._logger.debug(
+                        f"'{url}' size: {content_length} " +
+                        f"response code: {resp.status_code}")
                     body = {}
                 elif MimeTypeParser.is_json(mimetype.get(
                         "type", "application/json")):
@@ -264,5 +275,6 @@ class RestApiRequesterV1_0(FreeFlowExt):
         if isinstance(data, dict):
             rval = await self._method_op[self._method](state, data)
             return state, rval
-        self._logger.error("Bad request expected 'dict' got '{}'".format(type(data)))
+        self._logger.error(
+            "Bad request expected 'dict' got '{}'".format(type(data)))
         return (state, ({"headers": {}, "body": {}}, 103))
