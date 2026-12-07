@@ -178,8 +178,8 @@ class RestApiRequesterV1_0(FreeFlowExt):
 
             if resp.status_code >= 400:
                 self._logger.error(
-                    f"user agent '{user_agent}' connecting to '{url}' " +
-                    f"got response code: {resp.status_code}")
+                    f"connecting to '{url}' as '{user_agent}' " +
+                    f"response code: {resp.status_code}")
                 return (
                     {"req": {}, "redirect": redirect, "headers": {},
                      "body": {}}, 102)
