@@ -553,8 +553,8 @@ class FeedRequesterV1_0(FreeFlowExt):
             except RequestsError as ex:
                 sleep = random.randint(sleep + 1, i * max_sleep)
                 self._logger.warning(
-                    f"error connecting '{url}' " +
-                    f"try {i}/{self._max_retries} as '{user_agent}' " +
+                    f"error connecting '{url}' as '{user_agent}' " +
+                    f"try {i}/{self._max_retries} " +
                     f"retry in {sleep}s: {ex}")
                 await asyncio.sleep(sleep)
 
