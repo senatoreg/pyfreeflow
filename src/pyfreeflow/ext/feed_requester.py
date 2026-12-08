@@ -610,7 +610,7 @@ class FeedRequesterV1_0(FreeFlowExt):
 
             if resp.status_code >= 400:
                 self._logger.error(
-                    f"connecting to '{url}' as'{user_agent}' " +
+                    f"connecting to '{url}' as '{user_agent}' " +
                     f"response code: {resp.status_code}")
                 return (
                     {"req": {}, "redirect": redirect, "headers": {},
