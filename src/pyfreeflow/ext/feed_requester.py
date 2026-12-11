@@ -590,76 +590,6 @@ class FeedRequesterV1_0(FreeFlowExt):
         try:
             await self._ensure_session()
             resp = await self._try_request(method, url, headers, params, data)
-            redirect = [urllib.parse.unquote(str(x.url)) for x in resp.history]
-
-            if resp.status >= 400:
-                self._logger.error(f"'{url}' response code: {resp.status}")
-                resp.release()
-                return (
-                    {"req": {}, "redirect": redirect, "headers": {},
-                     "body": {}}, 102)
-
-            content_length = int(resp.headers.get('Content-Length', 0))
-            if content_length > self._max_resp_size:
-                self._logger.error("response size %d exceeded max size %s",
-                                   content_length, self._max_resp_size)
-                resp.release()
-                return (
-                    {"req": {}, "redirect": redirect, "headers": {},
-                     "body": {}}, 101)
-
-            raw = await resp.read()
-            if len(raw) > self._max_resp_size:
-                self._logger.error(
-                    "real response size %d exceeded max size %s",
-                    len(raw), self._max_resp_size)
-                resp.release()
-                return (
-                    {"req": {}, "redirect": redirect, "headers": {}, "body": {}},
-                    101)
-
-            req_info = {k: self._multidict_to_dict(v)
-                        for k, v in dict(
-                                resp._request_info._asdict()).items()}
-
-            try:
-                if content_length > 0:
-                    body = self._parse_resp(resp, raw, url, huge)
-                else:
-                    self._logger.debug(f"'{url}' size: {content_length} response code: {resp.status}")
-                    body = {}
-                resp.release()
-            except Exception as ex:
-                self._logger.error("feed load %s error: %s", url, ex)
-                resp.release()
-                return (
-                    {"req": req_info, "redirect": redirect,
-                     "headers": {k.lower(): v for k, v in resp.headers.items()},
-                     "body": {}}, 106)
-
-            try:
-                body = self._sanitize_feed(body)
-                if "rss" in body.keys():
-                    body = self._rss_parser2(
-                        body.get("rss").get("elem").get("channel"))
-                elif "{http://www.w3.org/2005/Atom}feed" in body.keys():
-                    body = self._atom_parser2(
-                        body.get("{http://www.w3.org/2005/Atom}feed"))
-                elif "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}RDF" in body.keys():
-                    body = self._rdf_parser2(
-                        body.get("{http://www.w3.org/1999/02/22-rdf-syntax-ns#}RDF"))
-
-                return (
-                    {"req": req_info, "redirect": redirect,
-                     "headers": {k.lower(): v for k, v in resp.headers.items()},
-                     "body": body}, 0)
-            except Exception as ex:
-                self._logger.error("feed parsing %s error: %s", url, ex)
-                return (
-                    {"req": req_info, "redirect": redirect,
-                     "headers": {k.lower(): v for k, v in resp.headers.items()},
-                     "body": {}}, 106)
-
         except aiohttp.ClientError as ex:
             self._logger.error("aiohttp request %s error: %s", url, ex)
             return (
@@ -674,8 +604,102 @@ class FeedRequesterV1_0(FreeFlowExt):
             self._logger.error("aiohttp request %s error: %s", url, ex)
             return (
                 {"req": {}, "redirect": [],
+                 "headers": {},
+                 "body": {}}, 106)
+
+        redirect = [urllib.parse.unquote(str(x.url)) for x in resp.history]
+
+        if resp.status >= 400:
+            self._logger.error(f"'{url}' response code: {resp.status}")
+            resp.release()
+            return (
+                {"req": {}, "redirect": redirect,
+                 "headers": {k.lower(): v for k, v in resp.headers.items()},
+                 "body": {}}, 102)
+
+        content_length = int(resp.headers.get('Content-Length', 0))
+        if content_length > self._max_resp_size:
+            self._logger.error("response size %d exceeded max size %s",
+                               content_length, self._max_resp_size)
+            resp.release()
+            return (
+                {"req": {}, "redirect": redirect,
+                 "headers": {k.lower(): v for k, v in resp.headers.items()},
+                 "body": {}}, 101)
+
+        try:
+            raw = await resp.read()
+        except aiohttp.ClientError as ex:
+            self._logger.error("aiohttp request %s error: %s", url, ex)
+            return (
+                {"req": {}, "redirect": [],
+                 "headers": {k.lower(): v for k, v in resp.headers.items()},
+                 "body": {}},
+                101)
+        except asyncio.exceptions.TimeoutError as ex:
+            self._logger.error("aiohttp timeout on %s error: %s", url, ex)
+            return (
+                {"req": {}, "redirect": [],
+                 "headers": {k.lower(): v for k, v in resp.headers.items()},
+                 "body": {}},
+                104)
+        except Exception as ex:
+            self._logger.error("aiohttp request %s error: %s", url, ex)
+            return (
+                {"req": {}, "redirect": [],
                  "headers": {k.lower(): v for k, v in resp.headers.items()},
                  "body": {}}, 106)
+
+        if len(raw) > self._max_resp_size:
+            self._logger.error(
+                "real response size %d exceeded max size %s",
+                len(raw), self._max_resp_size)
+            resp.release()
+            return (
+                {"req": {}, "redirect": redirect, "headers": {}, "body": {}},
+                101)
+
+        req_info = {k: self._multidict_to_dict(v)
+                    for k, v in dict(
+                            resp._request_info._asdict()).items()}
+
+        try:
+            if content_length > 0:
+                body = self._parse_resp(resp, raw, url, huge)
+            else:
+                self._logger.debug(f"'{url}' size: {content_length} response code: {resp.status}")
+                body = {}
+            resp.release()
+        except Exception as ex:
+            self._logger.error("feed load %s error: %s", url, ex)
+            resp.release()
+            return (
+                {"req": req_info, "redirect": redirect,
+                 "headers": {k.lower(): v for k, v in resp.headers.items()},
+                 "body": {}}, 106)
+
+        try:
+            body = self._sanitize_feed(body)
+            if "rss" in body.keys():
+                body = self._rss_parser2(
+                    body.get("rss").get("elem").get("channel"))
+            elif "{http://www.w3.org/2005/Atom}feed" in body.keys():
+                body = self._atom_parser2(
+                    body.get("{http://www.w3.org/2005/Atom}feed"))
+            elif "{http://www.w3.org/1999/02/22-rdf-syntax-ns#}RDF" in body.keys():
+                body = self._rdf_parser2(
+                    body.get("{http://www.w3.org/1999/02/22-rdf-syntax-ns#}RDF"))
+        except Exception as ex:
+            self._logger.error("feed parsing %s error: %s", url, ex)
+            return (
+                {"req": req_info, "redirect": redirect,
+                 "headers": {k.lower(): v for k, v in resp.headers.items()},
+                 "body": {}}, 106)
+
+        return (
+            {"req": req_info, "redirect": redirect,
+             "headers": {k.lower(): v for k, v in resp.headers.items()},
+             "body": body}, 0)
 
     async def _do_get(self, state, data):
         headers = self._headers | {k.replace("_", "-"): v for k, v in data.get("headers", {}).items()}
