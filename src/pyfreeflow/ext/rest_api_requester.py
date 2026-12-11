@@ -175,67 +175,6 @@ class RestApiRequesterV1_0(FreeFlowExt):
             user_agent, resp = await self._try_request(
                 method, url, headers, params, data)
             redirect = [urllib.parse.unquote(str(x.url)) for x in resp.history]
-
-            if resp.status_code >= 400:
-                self._logger.error(
-                    f"connecting to '{url}' as '{user_agent}' " +
-                    f"response code: {resp.status_code}")
-                return (
-                    {"req": {}, "redirect": redirect, "headers": {},
-                     "body": {}}, 102)
-
-            content_length = int(resp.headers.get("Content-Length", 0))
-            if content_length > self._max_resp_size:
-                self._logger.error("response size %d exceeded max size %s",
-                                   content_length, self._max_resp_size)
-                return (
-                    {"req": {}, "redirect": redirect, "headers": {},
-                     "body": {}}, 105)
-
-            raw = resp.content
-            if len(raw) > self._max_resp_size:
-                self._logger.error("real response size %d exceeded max size %s",
-                                   len(raw), self._max_resp_size)
-                return (
-                    {"req": {}, "redirect": redirect, "headers": {},
-                     "body": {}}, 105)
-
-            req_info = {
-                "url": url,
-                "method": method,
-                "headers": headers,
-                "real_url": resp.url,
-            }
-
-            try:
-                mimetype = self._split_mimetype(
-                    resp.headers.get("Content-Type"))
-                if content_length == 0:
-                    self._logger.debug(
-                        f"'{url}' size: {content_length} " +
-                        f"response code: {resp.status_code}")
-                    body = {}
-                elif MimeTypeParser.is_json(mimetype.get(
-                        "type", "application/json")):
-                    body = json.loads(raw.decode(
-                        mimetype.get("charset", "utf-8")))
-                elif MimeTypeParser.is_xml(mimetype):
-                    body = SecureXMLParser.parse_bytes(
-                        raw, max_size=self._max_resp_size)
-                else:
-                    body = {}
-            except Exception as ex:
-                self._logger.error("Exception in parsing content: %s", ex)
-                return (
-                    {"req": req_info, "redirect": redirect,
-                     "headers": {k.lower(): v for k, v in resp.headers.items()},
-                     "body": {}}, 106)
-
-            return (
-                {"req": req_info, "redirect": redirect,
-                 "headers": {k.lower(): v for k, v in resp.headers.items()},
-                 "body": body}, 0)
-
         except RequestsError as ex:
             self._logger.error("curl-cffi request %s error: %s", url, ex)
             return (
@@ -252,6 +191,66 @@ class RestApiRequesterV1_0(FreeFlowExt):
                 {"req": {}, "redirect": [],
                  "headers": {k.lower(): v for k, v in resp.headers.items()},
                  "body": {}}, 106)
+
+        if resp.status_code >= 400:
+            self._logger.error(
+                f"connecting to '{url}' as '{user_agent}' " +
+                f"response code: {resp.status_code}")
+            return (
+                {"req": {}, "redirect": redirect, "headers": {},
+                 "body": {}}, 102)
+
+        content_length = int(resp.headers.get("Content-Length", 0))
+        if content_length > self._max_resp_size:
+            self._logger.error("response size %d exceeded max size %s",
+                               content_length, self._max_resp_size)
+            return (
+                {"req": {}, "redirect": redirect, "headers": {},
+                 "body": {}}, 105)
+
+        raw = resp.content
+        if len(raw) > self._max_resp_size:
+            self._logger.error("real response size %d exceeded max size %s",
+                               len(raw), self._max_resp_size)
+            return (
+                {"req": {}, "redirect": redirect, "headers": {},
+                 "body": {}}, 105)
+
+        req_info = {
+            "url": url,
+            "method": method,
+            "headers": headers,
+            "real_url": resp.url,
+        }
+
+        try:
+            mimetype = self._split_mimetype(
+                resp.headers.get("Content-Type"))
+            if content_length == 0:
+                self._logger.debug(
+                    f"'{url}' size: {content_length} " +
+                    f"response code: {resp.status_code}")
+                body = {}
+            elif MimeTypeParser.is_json(mimetype.get(
+                    "type", "application/json")):
+                body = json.loads(raw.decode(
+                    mimetype.get("charset", "utf-8")))
+            elif MimeTypeParser.is_xml(mimetype):
+                body = SecureXMLParser.parse_bytes(
+                    raw, max_size=self._max_resp_size)
+            else:
+                body = {}
+        except Exception as ex:
+            self._logger.error("Exception in parsing content: %s", ex)
+            return (
+                {"req": req_info, "redirect": redirect,
+                 "headers": {k.lower(): v for k, v in resp.headers.items()},
+                 "body": {}}, 106)
+
+        return (
+            {"req": req_info, "redirect": redirect,
+             "headers": {k.lower(): v for k, v in resp.headers.items()},
+             "body": body}, 0)
 
     async def _do_get(self, state, data):
         headers = self._headers | {k.replace("_", "-"): v for k, v in data.get("headers", {}).items()}
