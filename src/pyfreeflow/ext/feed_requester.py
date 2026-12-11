@@ -603,9 +603,7 @@ class FeedRequesterV1_0(FreeFlowExt):
         except Exception as ex:
             self._logger.error("aiohttp request %s error: %s", url, ex)
             return (
-                {"req": {}, "redirect": [],
-                 "headers": {},
-                 "body": {}}, 106)
+                {"req": {}, "redirect": [], "headers": {}, "body": {}}, 106)
 
         redirect = [urllib.parse.unquote(str(x.url)) for x in resp.history]
 
